@@ -1,109 +1,128 @@
-# solver/captcha_solver.py
 """
-Offline CAPTCHA solver using Tesseract OCR
-OPTION 2: Multiple OCR passes + best-result selection
+High-Accuracy Alphanumeric CAPTCHA Solver
+Uses ensemble OCR + confusion-aware voting
 """
 
 import io
 import traceback
 import cv2
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageFilter
 import pytesseract
+from collections import Counter
 
-# 🔧 IMPORTANT: SET TESSERACT PATH (Windows)
 pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
+# Characters that commonly get confused
+CONFUSION_MAP = {
+    "S": ["5"],
+    "5": ["S"],
+    "O": ["0"],
+    "0": ["O"],
+    "I": ["1"],
+    "1": ["I"],
+    "Z": ["2"],
+    "2": ["Z"],
+    "B": ["8"],
+    "8": ["B"]
+}
 
-# ---------------- IMAGE PREPROCESSING (GEM-OPTIMIZED) ----------------
+# ---------------- IMAGE PREPROCESSING ----------------
 def clean_image_pil(img_pil: Image.Image) -> Image.Image:
     try:
-        # Convert to grayscale
         img = img_pil.convert("L")
+        img = img.resize((img.width * 4, img.height * 4), Image.Resampling.LANCZOS)
+        img = ImageOps.autocontrast(img, cutoff=2)
+        img = img.filter(ImageFilter.MedianFilter(size=3))
 
-        # Strong upscale
-        img = img.resize(
-            (img.width * 4, img.height * 4),
-            Image.Resampling.LANCZOS
-        )
-
-        # Boost contrast
-        img = ImageOps.autocontrast(img, cutoff=5)
-
-        # Convert to numpy
         arr = np.array(img)
 
-        # Adaptive threshold (better for distorted text)
         arr = cv2.adaptiveThreshold(
-            arr,
-            255,
-            cv2.ADAPTIVE_THRESH_MEAN_C,
-            cv2.THRESH_BINARY_INV,
-            31,
-            10
+            arr, 255,
+            cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+            cv2.THRESH_BINARY,
+            31, 7
         )
 
-        # Remove small noise
         kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2))
         arr = cv2.morphologyEx(arr, cv2.MORPH_OPEN, kernel)
-
-        # Thicken characters slightly
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
         arr = cv2.dilate(arr, kernel, iterations=1)
 
-        # Invert back
-        arr = cv2.bitwise_not(arr)
-
         img = Image.fromarray(arr)
-
-        # Add white border
-        img = ImageOps.expand(img, border=30, fill=255)
-
+        img = ImageOps.expand(img, border=25, fill=255)
         return img
 
-    except Exception as e:
-        print("Image preprocessing failed:", e)
+    except Exception:
         traceback.print_exc()
         return img_pil.convert("L")
 
 
-# ---------------- MULTI-PASS TESSERACT OCR ----------------
-def tesseract_solve(img_pil: Image.Image):
-    configs = [
-        "--psm 8 --oem 3 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
-        "--psm 7 --oem 3 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
-        "--psm 6 --oem 3 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-    ]
+# ---------------- OCR WITH MULTI PASS ----------------
+def ocr_pass(img, psm):
+    cfg = f"--psm {psm} --oem 3 -c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+    text = pytesseract.image_to_string(img, config=cfg)
+    return "".join(c for c in text if c.isalnum())
 
-    results = []
 
-    for cfg in configs:
-        try:
-            text = pytesseract.image_to_string(img_pil, config=cfg)
-            text = "".join(ch for ch in text if ch.isalnum())
+# ---------------- CONFUSION-AWARE VOTING ----------------
+def smart_vote(results):
+    """
+    Vote per-character across OCR results
+    """
+    if not results:
+        return ""
 
-            # Typical captcha length check
-            if 4 <= len(text) <= 6:
-                results.append(text)
+    max_len = max(len(r) for r in results)
+    final = ""
 
-        except Exception:
+    for i in range(max_len):
+        chars = []
+        for r in results:
+            if i < len(r):
+                chars.append(r[i])
+
+        if not chars:
             continue
 
-    if results:
-        # Pick most frequent result
-        best = max(set(results), key=results.count)
-        confidence = min(0.85, 0.5 + 0.1 * len(best))
-        return best, confidence
+        count = Counter(chars)
+
+        # If clear winner → pick it
+        char, freq = count.most_common(1)[0]
+
+        # If confusion pair present → choose most stable
+        if char in CONFUSION_MAP:
+            for alt in CONFUSION_MAP[char]:
+                if count[alt] >= freq:
+                    char = alt
+
+        final += char
+
+    return final
+
+
+# ---------------- MAIN OCR SOLVER ----------------
+def tesseract_solve(img):
+    results = []
+
+    for psm in [6, 7, 8, 10]:
+        try:
+            txt = ocr_pass(img, psm)
+            if 4 <= len(txt) <= 6:
+                results.append(txt)
+        except:
+            pass
+
+    final_text = smart_vote(results)
+
+    if 4 <= len(final_text) <= 6:
+        confidence = min(0.9, 0.5 + 0.1 * len(results))
+        return final_text, confidence
 
     return "", 0.0
 
 
-# ---------------- REQUIRED ENTRY FUNCTION ----------------
-def ensemble_solve(img_pil: Image.Image):
-    """
-    Must return (text, confidence)
-    Used directly by Playwright controller
-    """
+# ---------------- ENTRY POINT ----------------
+def ensemble_solve(img_pil):
     if not isinstance(img_pil, Image.Image):
         try:
             img_pil = Image.open(io.BytesIO(img_pil))
@@ -112,14 +131,3 @@ def ensemble_solve(img_pil: Image.Image):
 
     cleaned = clean_image_pil(img_pil)
     return tesseract_solve(cleaned)
-
-
-# ---------------- MANUAL TEST ----------------
-if __name__ == "__main__":
-    import sys
-
-    if len(sys.argv) > 1:
-        img = Image.open(sys.argv[1])
-        print("Result:", ensemble_solve(img))
-    else:
-        print("Usage: python solver/captcha_solver.py logs/<captcha_image>.png")

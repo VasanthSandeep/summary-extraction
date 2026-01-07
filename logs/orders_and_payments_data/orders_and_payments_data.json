@@ -1,0 +1,48 @@
+{
+  "total_order_value_and_volume": {
+    "order_value": "111.57Cr",
+    "order_volume": "540"
+  },
+  "order_statistics": [
+    {
+      "status": "Order Completed",
+      "count": 286
+    },
+    {
+      "status": "Order Paid",
+      "count": 146
+    },
+    {
+      "status": "Contract Change Requested",
+      "count": 2
+    },
+    {
+      "status": "Delivery In-Progress",
+      "count": 75
+    },
+    {
+      "status": "Order Cancelled",
+      "count": 38
+    },
+    {
+      "status": "Order Accepted",
+      "count": 33
+    }
+  ],
+  "orders_awaiting_acceptance": {
+    "title": "Orders Awaiting Acceptance",
+    "data": []
+  },
+  "buyer_org_wise_volume": [],
+  "purchase_mode_wise_volume": [],
+  "payment_statistics": [
+    {
+      "status": "Payment Pending",
+      "count": 439
+    },
+    {
+      "status": "Payment Completed",
+      "count": 465
+    }
+  ]
+}
